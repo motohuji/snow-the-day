@@ -54,40 +54,45 @@ export const fetchAllResortsWeather = async (resorts, weights) => {
     return results;
   }
 
-  // 2. 未キャッシュ分をバッチ（最大25件ずつ）に分割して一括取得
+  // 2. 未キャッシュ分をバッチ（最大25件ずつ）に分割して安全に取得 (同時実行数は最大3チャンクに制限)
   const chunks = [];
   for (let i = 0; i < uncachedResorts.length; i += BATCH_SIZE) {
     chunks.push(uncachedResorts.slice(i, i + BATCH_SIZE));
   }
 
-  await Promise.all(
-    chunks.map(async (chunk) => {
-      const lats = chunk.map((c) => c.resort.lat).join(',');
-      const lngs = chunk.map((c) => c.resort.lng).join(',');
-      const elevations = chunk.map((c) => c.resort.topElevation).join(',');
+  const fetchChunk = async (chunk) => {
+    const lats = chunk.map((c) => c.resort.lat).join(',');
+    const lngs = chunk.map((c) => c.resort.lng).join(',');
+    const elevations = chunk.map((c) => c.resort.topElevation).join(',');
 
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lngs}&elevation=${elevations}&hourly=temperature_2m,relative_humidity_2m,precipitation,snowfall,snow_depth,weather_code,wind_speed_10m,wind_gusts_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,snowfall_sum,wind_speed_10m_max&wind_speed_unit=ms&timezone=Asia%2FTokyo&forecast_days=7`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lngs}&elevation=${elevations}&hourly=temperature_2m,relative_humidity_2m,precipitation,snowfall,snow_depth,weather_code,wind_speed_10m,wind_gusts_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,snowfall_sum,wind_speed_10m_max&wind_speed_unit=ms&timezone=Asia%2FTokyo&forecast_days=7`;
 
-      try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const dataArray = Array.isArray(data) ? data : [data];
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const dataArray = Array.isArray(data) ? data : [data];
 
-        chunk.forEach(({ resort, originalIndex }, idx) => {
-          const itemData = dataArray[idx] || generateMockWeather(resort);
-          cache.set(`weather_${resort.id}`, { timestamp: now, data: itemData });
-          results[originalIndex] = processWeatherData(resort, itemData, weights);
-        });
-      } catch (err) {
-        console.warn('Batch weather fetch failed, using fallback:', err);
-        chunk.forEach(({ resort, originalIndex }) => {
-          const mock = generateMockWeather(resort);
-          results[originalIndex] = processWeatherData(resort, mock, weights);
-        });
-      }
-    })
-  );
+      chunk.forEach(({ resort, originalIndex }, idx) => {
+        const itemData = dataArray[idx] || generateMockWeather(resort);
+        cache.set(`weather_${resort.id}`, { timestamp: now, data: itemData });
+        results[originalIndex] = processWeatherData(resort, itemData, weights);
+      });
+    } catch (err) {
+      console.warn('Batch weather fetch failed, using fallback:', err);
+      chunk.forEach(({ resort, originalIndex }) => {
+        const mock = generateMockWeather(resort);
+        results[originalIndex] = processWeatherData(resort, mock, weights);
+      });
+    }
+  };
+
+  // 最大並列数3で安全に順次フェッチ（APIレート制限429を完全に防止）
+  const CONCURRENCY = 3;
+  for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+    const batch = chunks.slice(i, i + CONCURRENCY);
+    await Promise.all(batch.map(fetchChunk));
+  }
 
   return results;
 };

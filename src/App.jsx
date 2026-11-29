@@ -46,19 +46,53 @@ export default function App() {
   const [showWeightModal, setShowWeightModal] = useState(false);
   const [lastUpdated, setLastUpdated] = useState('');
 
-  // 天気データフェッチ
-  const loadAllResortData = async (currentWeights, isSilent = false) => {
+  // 天気データフェッチ（選択されたエリアを最優先で即時フェッチし、その後残りをバックグラウンドで安全に取得）
+  const loadResortData = async (currentWeights, targetRegion = 'all', isSilent = false) => {
     if (!isSilent) setLoading(true);
     setRefreshing(true);
 
     try {
-      // 全スキー場の天気を高速バッチ取得 (Open-Meteo Multi-location API)
-      const results = await fetchAllResortsWeather(RESORTS, currentWeights);
-      setResortDataList(results);
+      // 1. まず表示対象のスキー場（全エリアなら人気エリア長野・新潟・北海道、または選択地域）を優先取得
+      let primaryResorts = RESORTS;
+      let secondaryResorts = [];
+
+      if (targetRegion !== 'all') {
+        primaryResorts = RESORTS.filter(r => r.region === targetRegion);
+        secondaryResorts = RESORTS.filter(r => r.region !== targetRegion);
+      } else {
+        // 全エリア選択時はまず上位50件を高速表示
+        primaryResorts = RESORTS.slice(0, 50);
+        secondaryResorts = RESORTS.slice(50);
+      }
+
+      // 最優先スキー場を取得して即時画面に反映
+      const firstResults = await fetchAllResortsWeather(primaryResorts, currentWeights);
+      setResortDataList((prev) => {
+        const map = new Map(prev.map(item => [item.resort.id, item]));
+        firstResults.forEach(item => map.set(item.resort.id, item));
+        return Array.from(map.values());
+      });
       setLastUpdated(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
+      setLoading(false); // ユーザーは即座に操作可能
+
+      // 2. 残りのスキー場をバックグラウンドで静かに取得
+      if (secondaryResorts.length > 0) {
+        fetchAllResortsWeather(secondaryResorts, currentWeights).then((laterResults) => {
+          setResortDataList((prev) => {
+            const map = new Map(prev.map(item => [item.resort.id, item]));
+            laterResults.forEach(item => map.set(item.resort.id, item));
+            return Array.from(map.values());
+          });
+          setRefreshing(false);
+        }).catch(err => {
+          console.warn('Background resort fetch warning:', err);
+          setRefreshing(false);
+        });
+      } else {
+        setRefreshing(false);
+      }
     } catch (err) {
       console.error('Error fetching resort data:', err);
-    } finally {
       setLoading(false);
       setRefreshing(false);
     }
@@ -66,8 +100,19 @@ export default function App() {
 
   // 初回マウント時
   useEffect(() => {
-    loadAllResortData(weights);
+    loadResortData(weights, selectedRegion);
   }, []);
+
+  // 地域切り替え時、未取得のスキー場があれば優先取得
+  useEffect(() => {
+    if (selectedRegion !== 'all') {
+      const regionResorts = RESORTS.filter(r => r.region === selectedRegion);
+      const isMissing = regionResorts.some(r => !resortDataList.some(item => item.resort.id === r.id));
+      if (isMissing) {
+        loadResortData(weights, selectedRegion, true);
+      }
+    }
+  }, [selectedRegion]);
 
   // 重み変更時、即時再計算
   const handleSaveWeights = (newWeights) => {
@@ -75,8 +120,7 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(newWeights));
     } catch (e) {}
-    // 既存のデータを新重みで再計算
-    loadAllResortData(newWeights, true);
+    loadResortData(newWeights, selectedRegion, true);
   };
 
   // フィルタリング & ソート
@@ -135,7 +179,7 @@ export default function App() {
       <Navbar
         weights={weights}
         onOpenWeights={() => setShowWeightModal(true)}
-        onRefresh={() => loadAllResortData(weights)}
+        onRefresh={() => loadResortData(weights, selectedRegion)}
         isRefreshing={refreshing}
         lastUpdated={lastUpdated}
       />
