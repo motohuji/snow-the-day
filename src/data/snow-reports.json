@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "lastUpdated": "2026-12-16T21:53:36.520Z",
+    "lastUpdated": "2026-12-17T21:45:53.023Z",
     "source": "Official Sites & SURF&SNOW"
   },
   "snow-park-yeti": {
@@ -8,13 +8,13 @@
     "snowDepthCm": 55,
     "snowType": "人工雪",
     "note": "日本最速オープン！人工造雪ICSコース滑走可能",
-    "updatedAt": "2026-12-16T21:53:36.452Z"
+    "updatedAt": "2026-12-17T21:45:52.965Z"
   },
   "karuizawa-prince": {
     "status": "OPEN",
     "snowDepthCm": 50,
     "snowType": "人工雪",
     "note": "人工造雪・降雪機フル稼働コース滑走可能",
-    "updatedAt": "2026-12-16T21:53:36.520Z"
+    "updatedAt": "2026-12-17T21:45:53.023Z"
   }
 }
