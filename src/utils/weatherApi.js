@@ -1,9 +1,133 @@
 import { calculateFactorScores, calculateTotalScore } from './scoring';
 import liveSnowReports from '../data/snow-reports.json';
 
-// キャッシュ
+// メモリ＋localStorage 永続キャッシュ
 const cache = new Map();
-const CACHE_TTL = 15 * 60 * 1000; // 15分
+const CACHE_STORAGE_KEY = 'ski_the_day_weather_cache_v2';
+const CACHE_TTL = 30 * 60 * 1000; // 30分
+const FETCH_TIMEOUT_MS = 12000; // 12秒で確実にタイムアウト（ヘッダ・本文ダウンロード両方を保護）
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 起動時に localStorage からキャッシュを復元
+const loadPersistentCache = () => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+    // 最大6時間以内のデータならフォールバック用も含めメモリへ復元
+    const MAX_STALE_MS = 6 * 60 * 60 * 1000;
+    Object.entries(parsed).forEach(([key, entry]) => {
+      if (entry && entry.timestamp && entry.data && now - entry.timestamp < MAX_STALE_MS) {
+        cache.set(key, entry);
+      }
+    });
+  } catch (e) {
+    // localStorage が使えない・壊れている場合は無視
+  }
+};
+
+// キャッシュを軽量化して localStorage へ保存（必要時間範囲のみ保持して容量節約）
+const trimWeatherDataForStorage = (data) => {
+  if (!data?.hourly?.time?.length) return data;
+  const nowTime = Date.now();
+  let curIdx = 0;
+  let minDiff = Infinity;
+  data.hourly.time.forEach((t, i) => {
+    const diff = Math.abs(new Date(t).getTime() - nowTime);
+    if (diff < minDiff) {
+      minDiff = diff;
+      curIdx = i;
+    }
+  });
+  const start = Math.max(0, curIdx - 14);
+  const end = Math.min(data.hourly.time.length, curIdx + 36);
+  const sliceArr = (arr) => (Array.isArray(arr) ? arr.slice(start, end) : []);
+
+  return {
+    hourly: {
+      time: sliceArr(data.hourly.time),
+      temperature_2m: sliceArr(data.hourly.temperature_2m),
+      snowfall: sliceArr(data.hourly.snowfall),
+      snow_depth: sliceArr(data.hourly.snow_depth),
+      weather_code: sliceArr(data.hourly.weather_code),
+      wind_speed_10m: sliceArr(data.hourly.wind_speed_10m),
+      wind_gusts_10m: sliceArr(data.hourly.wind_gusts_10m)
+    },
+    daily: data.daily
+  };
+};
+
+let persistTimer = null;
+const schedulePersistCache = () => {
+  if (typeof localStorage === 'undefined') return;
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    try {
+      const obj = {};
+      // 最新順で最大200件まで保存（localStorage 5MB上限内に安全収容）
+      const entries = Array.from(cache.entries())
+        .filter(([, v]) => v && !v.isFallback)
+        .sort((a, b) => b[1].timestamp - a[1].timestamp)
+        .slice(0, 200);
+      entries.forEach(([k, v]) => {
+        obj[k] = { timestamp: v.timestamp, data: trimWeatherDataForStorage(v.data) };
+      });
+      localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(obj));
+    } catch (e) {
+      // 容量超過時は古いキャッシュをクリアして無視
+      try {
+        localStorage.removeItem(CACHE_STORAGE_KEY);
+      } catch (_) {}
+    }
+  }, 500);
+};
+
+loadPersistentCache();
+
+// タイムアウト付き JSON fetch（ヘッダ取得〜本文JSON読み込み完了まで保護・外部 AbortSignal にも対応）
+const fetchJsonWithTimeout = async (url, timeoutMs = FETCH_TIMEOUT_MS, externalSignal = null) => {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (res.status === 429) {
+      return { status: 429, data: null };
+    }
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    return { status: res.status, data };
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`Timeout after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+};
 
 export const fetchResortWeather = async (resort, weights) => {
   const cacheKey = `weather_${resort.id}`;
@@ -11,94 +135,172 @@ export const fetchResortWeather = async (resort, weights) => {
   const now = Date.now();
 
   let data = null;
+  let isFallback = false;
   if (cached && now - cached.timestamp < CACHE_TTL) {
     data = cached.data;
+    isFallback = !!cached.isFallback;
   } else {
     try {
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${resort.lat}&longitude=${resort.lng}&elevation=${resort.topElevation}&hourly=temperature_2m,relative_humidity_2m,precipitation,snowfall,snow_depth,weather_code,wind_speed_10m,wind_gusts_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,snowfall_sum,wind_speed_10m_max&wind_speed_unit=ms&timezone=Asia%2FTokyo&forecast_days=7`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      data = await res.json();
-      cache.set(cacheKey, { timestamp: now, data });
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${resort.lat}&longitude=${resort.lng}&elevation=${resort.topElevation}&hourly=temperature_2m,snowfall,snow_depth,weather_code,wind_speed_10m,wind_gusts_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,snowfall_sum,wind_speed_10m_max&wind_speed_unit=ms&timezone=Asia%2FTokyo&forecast_days=7`;
+      const result = await fetchJsonWithTimeout(url);
+      if (result.status === 429) throw new Error('HTTP 429');
+      data = result.data;
+      cache.set(cacheKey, { timestamp: now, data, isFallback: false });
+      schedulePersistCache();
     } catch (err) {
       console.warn(`Failed to fetch weather for ${resort.name}, using fallback data:`, err);
-      data = generateMockWeather(resort);
+      if (cached?.data) {
+        data = cached.data;
+      } else {
+        data = generateMockWeather(resort);
+        isFallback = true;
+      }
     }
   }
 
-  return processWeatherData(resort, data, weights);
+  return processWeatherData(resort, data, weights, { isFallback });
 };
 
 /**
- * 全スキー場の天気を高速一括バッチ取得 (Open-Meteo Multi-location API)
- * 最大25件ずつチャンク化して同時に取得することで、80箇所以上でも数リクエスト・1秒未満で完了
+ * キャッシュ済みデータを使ってスコアのみ即時再計算（通信ゼロ）
  */
-export const fetchAllResortsWeather = async (resorts, weights) => {
+export const rescoreCachedResorts = (resorts, weights) => {
+  const rescored = [];
+  resorts.forEach((resort) => {
+    const cached = cache.get(`weather_${resort.id}`);
+    if (cached?.data) {
+      rescored.push(processWeatherData(resort, cached.data, weights, { isFallback: !!cached.isFallback }));
+    }
+  });
+  return rescored;
+};
+
+/**
+ * 対象スキー場の天気を高速＆安全にチャンク取得 (Open-Meteo Multi-location API)
+ * - 1チャンク15件・最大2並列でレート制限(429)とタイムアウトを防止
+ * - 10秒タイムアウトで絶対に「更新中」のまま止まらない
+ * - onChunkLoaded コールバックで取得完了したチャンクから即時画面反映
+ */
+export const fetchAllResortsWeather = async (resorts, weights, options = {}) => {
+  const { forceRefresh = false, onChunkLoaded = null, signal = null } = options;
   const now = Date.now();
-  const BATCH_SIZE = 25;
+  const BATCH_SIZE = 15;
   const results = new Array(resorts.length);
 
   // 1. キャッシュチェック
   const uncachedResorts = [];
+  const cachedImmediate = [];
   resorts.forEach((resort, idx) => {
     const cacheKey = `weather_${resort.id}`;
     const cached = cache.get(cacheKey);
-    if (cached && now - cached.timestamp < CACHE_TTL) {
-      results[idx] = processWeatherData(resort, cached.data, weights);
+    if (!forceRefresh && cached && !cached.isFallback && now - cached.timestamp < CACHE_TTL) {
+      const processed = processWeatherData(resort, cached.data, weights, { isFallback: false });
+      results[idx] = processed;
+      cachedImmediate.push(processed);
     } else {
       uncachedResorts.push({ resort, originalIndex: idx });
     }
   });
 
-  if (uncachedResorts.length === 0) {
-    return results;
+  if (cachedImmediate.length > 0 && onChunkLoaded) {
+    onChunkLoaded(cachedImmediate);
   }
 
-  // 2. 未キャッシュ分をバッチ（最大25件ずつ）に分割して安全に取得 (同時実行数は最大3チャンクに制限)
+  if (uncachedResorts.length === 0) {
+    return results.filter(Boolean);
+  }
+
+  // 2. 未キャッシュ分を軽量チャンク（最大15件ずつ）に分割して取得
   const chunks = [];
   for (let i = 0; i < uncachedResorts.length; i += BATCH_SIZE) {
     chunks.push(uncachedResorts.slice(i, i + BATCH_SIZE));
   }
 
   const fetchChunk = async (chunk) => {
+    if (signal?.aborted) return;
+
     const lats = chunk.map((c) => c.resort.lat).join(',');
     const lngs = chunk.map((c) => c.resort.lng).join(',');
     const elevations = chunk.map((c) => c.resort.topElevation).join(',');
 
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lngs}&elevation=${elevations}&hourly=temperature_2m,relative_humidity_2m,precipitation,snowfall,snow_depth,weather_code,wind_speed_10m,wind_gusts_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,snowfall_sum,wind_speed_10m_max&wind_speed_unit=ms&timezone=Asia%2FTokyo&forecast_days=7`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lngs}&elevation=${elevations}&hourly=temperature_2m,snowfall,snow_depth,weather_code,wind_speed_10m,wind_gusts_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,snowfall_sum,wind_speed_10m_max&wind_speed_unit=ms&timezone=Asia%2FTokyo&forecast_days=7`;
 
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const dataArray = Array.isArray(data) ? data : [data];
+    let dataArray = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (signal?.aborted) return;
+      try {
+        const result = await fetchJsonWithTimeout(url, FETCH_TIMEOUT_MS, signal);
+        if (result.status === 429 && attempt === 0) {
+          console.warn('Open-Meteo 429 rate limit, retrying after 1.5s...');
+          await sleep(1500);
+          continue;
+        }
+        if (result.status === 429) throw new Error('HTTP 429');
+        dataArray = Array.isArray(result.data) ? result.data : [result.data];
+        break;
+      } catch (err) {
+        if (err.name === 'AbortError' && signal?.aborted) return;
+        if (attempt === 0) {
+          console.warn(`Batch weather fetch attempt 1 failed (${err.message}), retrying...`);
+          await sleep(600);
+        } else {
+          console.warn('Batch weather fetch failed, using cached/fallback:', err.message);
+        }
+      }
+    }
 
+    if (signal?.aborted) return;
+
+    const chunkProcessed = [];
+    if (dataArray) {
       chunk.forEach(({ resort, originalIndex }, idx) => {
-        const itemData = dataArray[idx] || generateMockWeather(resort);
-        cache.set(`weather_${resort.id}`, { timestamp: now, data: itemData });
-        results[originalIndex] = processWeatherData(resort, itemData, weights);
+        const itemData = dataArray[idx];
+        if (itemData?.hourly) {
+          cache.set(`weather_${resort.id}`, { timestamp: now, data: itemData, isFallback: false });
+          const processed = processWeatherData(resort, itemData, weights, { isFallback: false });
+          results[originalIndex] = processed;
+          chunkProcessed.push(processed);
+        } else {
+          const stale = cache.get(`weather_${resort.id}`);
+          const fallbackData = stale?.data || generateMockWeather(resort);
+          const processed = processWeatherData(resort, fallbackData, weights, { isFallback: !stale?.data });
+          results[originalIndex] = processed;
+          chunkProcessed.push(processed);
+        }
       });
-    } catch (err) {
-      console.warn('Batch weather fetch failed, using fallback:', err);
+      schedulePersistCache();
+    } else {
+      // タイムアウト・通信失敗時は古いキャッシュまたは推定データで即時表示（画面を止めない）
       chunk.forEach(({ resort, originalIndex }) => {
-        const mock = generateMockWeather(resort);
-        results[originalIndex] = processWeatherData(resort, mock, weights);
+        const stale = cache.get(`weather_${resort.id}`);
+        const fallbackData = stale?.data || generateMockWeather(resort);
+        const processed = processWeatherData(resort, fallbackData, weights, { isFallback: !stale?.data });
+        results[originalIndex] = processed;
+        chunkProcessed.push(processed);
       });
+    }
+
+    if (chunkProcessed.length > 0 && onChunkLoaded && !signal?.aborted) {
+      onChunkLoaded(chunkProcessed);
     }
   };
 
-  // 最大並列数3で安全に順次フェッチ（APIレート制限429を完全に防止）
-  const CONCURRENCY = 3;
+  // 最大並列数2＋わずかな間隔で安全に順次フェッチ（APIレート制限429と詰まりを防止）
+  const CONCURRENCY = 2;
   for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+    if (signal?.aborted) break;
     const batch = chunks.slice(i, i + CONCURRENCY);
     await Promise.all(batch.map(fetchChunk));
+    if (i + CONCURRENCY < chunks.length && !signal?.aborted) {
+      await sleep(150);
+    }
   }
 
-  return results;
+  return results.filter(Boolean);
 };
 
 // Open-Meteo の時間別データから直近12時間の降雪量やスコアを算出
-export const processWeatherData = (resort, data, weights) => {
+export const processWeatherData = (resort, data, weights, meta = {}) => {
   const hourly = data.hourly;
   const currentIso = new Date().toISOString();
   
@@ -258,7 +460,8 @@ export const processWeatherData = (resort, data, weights) => {
       weatherInfo: factors.weatherInfo,
       time: new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }),
       isArtificial: isArtificialActive,
-      artificialNote
+      artificialNote,
+      isFallback: !!meta.isFallback
     },
     factors,
     scoreResult,

@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { REGIONS, RESORTS } from './data/resorts';
 import { PRESETS } from './utils/scoring';
-import { fetchResortWeather, fetchAllResortsWeather } from './utils/weatherApi';
+import { fetchAllResortsWeather, rescoreCachedResorts } from './utils/weatherApi';
 import { Navbar } from './components/Navbar';
 import { ResortCard } from './components/ResortCard';
 import { DetailModal } from './components/DetailModal';
@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 
 const STORAGE_KEY = 'ski_the_day_weights_v1';
+const MAJOR_RESORTS = RESORTS.filter((r) => !r.id.startsWith('surfsnow-'));
 
 export default function App() {
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'map'
@@ -39,6 +40,7 @@ export default function App() {
   const [resortDataList, setResortDataList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingAll, setLoadingAll] = useState(false);
   const [selectedRegion, setSelectedRegion] = useState('all');
   const [sortBy, setSortBy] = useState('score'); // 'score' | 'freshSnow' | 'snowDepth' | 'wind' | 'temp'
   const [searchQuery, setSearchQuery] = useState('');
@@ -46,81 +48,153 @@ export default function App() {
   const [showWeightModal, setShowWeightModal] = useState(false);
   const [lastUpdated, setLastUpdated] = useState('');
 
-  // 天気データフェッチ（選択されたエリアを最優先で即時フェッチし、その後残りをバックグラウンドで安全に取得）
-  const loadResortData = async (currentWeights, targetRegion = 'all', isSilent = false) => {
-    if (!isSilent) setLoading(true);
-    setRefreshing(true);
+  const abortControllerRef = useRef(null);
+  const runIdRef = useRef(0);
+  const loadedIdsRef = useRef(new Set());
+  const weightsRef = useRef(weights);
+  weightsRef.current = weights;
 
-    try {
-      // 1. まず表示対象のスキー場（全エリアなら人気エリア長野・新潟・北海道、または選択地域）を優先取得
-      let primaryResorts = RESORTS;
-      let secondaryResorts = [];
-
-      if (targetRegion !== 'all') {
-        primaryResorts = RESORTS.filter(r => r.region === targetRegion);
-        secondaryResorts = RESORTS.filter(r => r.region !== targetRegion);
-      } else {
-        // 全エリア選択時はまず上位50件を高速表示
-        primaryResorts = RESORTS.slice(0, 50);
-        secondaryResorts = RESORTS.slice(50);
-      }
-
-      // 最優先スキー場を取得して即時画面に反映
-      const firstResults = await fetchAllResortsWeather(primaryResorts, currentWeights);
-      setResortDataList((prev) => {
-        const map = new Map(prev.map(item => [item.resort.id, item]));
-        firstResults.forEach(item => map.set(item.resort.id, item));
-        return Array.from(map.values());
+  const mergeResortItems = useCallback((items) => {
+    if (!items || items.length === 0) return;
+    setResortDataList((prev) => {
+      const map = new Map(prev.map((item) => [item.resort.id, item]));
+      items.forEach((item) => {
+        if (item?.resort?.id) {
+          map.set(item.resort.id, item);
+          loadedIdsRef.current.add(item.resort.id);
+        }
       });
-      setLastUpdated(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
-      setLoading(false); // ユーザーは即座に操作可能
+      return Array.from(map.values());
+    });
+  }, []);
 
-      // 2. 残りのスキー場をバックグラウンドで静かに取得
-      if (secondaryResorts.length > 0) {
-        fetchAllResortsWeather(secondaryResorts, currentWeights).then((laterResults) => {
-          setResortDataList((prev) => {
-            const map = new Map(prev.map(item => [item.resort.id, item]));
-            laterResults.forEach(item => map.set(item.resort.id, item));
-            return Array.from(map.values());
-          });
-          setRefreshing(false);
-        }).catch(err => {
-          console.warn('Background resort fetch warning:', err);
-          setRefreshing(false);
-        });
-      } else {
-        setRefreshing(false);
-      }
-    } catch (err) {
-      console.error('Error fetching resort data:', err);
+  // 対象スキー場群を安全にフェッチ（チャンク完了ごとに即時画面反映・タイムアウト保証）
+  const fetchTargets = useCallback(async (targetResorts, currentWeights, opts = {}) => {
+    const { forceRefresh = false, showSkeleton = false, isAllBatch = false } = opts;
+    if (!targetResorts || targetResorts.length === 0) {
       setLoading(false);
       setRefreshing(false);
+      return;
+    }
+
+    // 進行中の古いリクエストをキャンセルして多重通信・詰まりを防止
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const runId = ++runIdRef.current;
+
+    if (showSkeleton) setLoading(true);
+    setRefreshing(true);
+    if (isAllBatch) setLoadingAll(true);
+
+    try {
+      await fetchAllResortsWeather(targetResorts, currentWeights, {
+        forceRefresh,
+        signal: controller.signal,
+        onChunkLoaded: (chunkItems) => {
+          if (runId !== runIdRef.current) return;
+          mergeResortItems(chunkItems);
+          setLoading(false);
+          setLastUpdated(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
+        }
+      });
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.error('Error fetching resort data:', err);
+      }
+    } finally {
+      if (runId === runIdRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+        setLoadingAll(false);
+      }
+    }
+  }, [mergeResortItems]);
+
+  // アンマウント時のクリーンアップ
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
+
+  // 初回マウント＆地域タブ切り替え時: 対象エリア（全エリア時は主要96件）の未取得分だけをオンデマンド取得
+  useEffect(() => {
+    const targetPool =
+      selectedRegion === 'all'
+        ? MAJOR_RESORTS
+        : [...RESORTS.filter((r) => r.region === selectedRegion)].sort((a, b) => {
+            const aMajor = !a.id.startsWith('surfsnow-') ? 0 : 1;
+            const bMajor = !b.id.startsWith('surfsnow-') ? 0 : 1;
+            return aMajor - bMajor;
+          });
+
+    const missing = targetPool.filter((r) => !loadedIdsRef.current.has(r.id));
+    if (missing.length > 0) {
+      const hasAnyInPool = targetPool.some((r) => loadedIdsRef.current.has(r.id));
+      fetchTargets(missing, weightsRef.current, { showSkeleton: !hasAnyInPool });
+    } else {
+      setLoading(false);
+    }
+  }, [selectedRegion, fetchTargets]);
+
+  // 検索クエリ入力時: 全391件から該当する未取得スキー場をオンデマンド取得
+  useEffect(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return;
+    const timer = setTimeout(() => {
+      const matchedMissing = RESORTS.filter(
+        (r) =>
+          !loadedIdsRef.current.has(r.id) &&
+          (r.name.toLowerCase().includes(q) ||
+            r.prefecture.toLowerCase().includes(q) ||
+            r.areaName.toLowerCase().includes(q) ||
+            r.tag.toLowerCase().includes(q))
+      ).slice(0, 45);
+      if (matchedMissing.length > 0) {
+        fetchTargets(matchedMissing, weightsRef.current, { showSkeleton: false });
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery, fetchTargets]);
+
+  // 手動更新ボタン: 選択中の地域（または主要スキー場）のみ最新取得
+  const handleRefresh = () => {
+    const targets =
+      selectedRegion === 'all'
+        ? MAJOR_RESORTS
+        : RESORTS.filter((r) => r.region === selectedRegion);
+    fetchTargets(targets, weights, { forceRefresh: true, showSkeleton: false });
+  };
+
+  // 全国全391件の残りローカルスキー場を読み込むボタン
+  const handleLoadRemainingAll = () => {
+    const remaining = RESORTS.filter((r) => !loadedIdsRef.current.has(r.id));
+    if (remaining.length > 0) {
+      fetchTargets(remaining, weights, { showSkeleton: false, isAllBatch: true });
     }
   };
 
-  // 初回マウント時
-  useEffect(() => {
-    loadResortData(weights, selectedRegion);
-  }, []);
-
-  // 地域切り替え時、未取得のスキー場があれば優先取得
-  useEffect(() => {
-    if (selectedRegion !== 'all') {
-      const regionResorts = RESORTS.filter(r => r.region === selectedRegion);
-      const isMissing = regionResorts.some(r => !resortDataList.some(item => item.resort.id === r.id));
-      if (isMissing) {
-        loadResortData(weights, selectedRegion, true);
-      }
-    }
-  }, [selectedRegion]);
-
-  // 重み変更時、即時再計算
+  // 重み変更時: キャッシュから通信ゼロで即時再計算
   const handleSaveWeights = (newWeights) => {
     setWeights(newWeights);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(newWeights));
     } catch (e) {}
-    loadResortData(newWeights, selectedRegion, true);
+    const rescored = rescoreCachedResorts(RESORTS, newWeights);
+    if (rescored.length > 0) {
+      mergeResortItems(rescored);
+    } else {
+      const targets =
+        selectedRegion === 'all'
+          ? MAJOR_RESORTS
+          : RESORTS.filter((r) => r.region === selectedRegion);
+      fetchTargets(targets, newWeights, { showSkeleton: false });
+    }
   };
 
   // フィルタリング & ソート
@@ -179,7 +253,7 @@ export default function App() {
       <Navbar
         weights={weights}
         onOpenWeights={() => setShowWeightModal(true)}
-        onRefresh={() => loadResortData(weights, selectedRegion)}
+        onRefresh={handleRefresh}
         isRefreshing={refreshing}
         lastUpdated={lastUpdated}
       />
@@ -362,9 +436,14 @@ export default function App() {
           </div>
         ) : (
           <div>
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-4 px-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 mb-4 px-1">
               <span>
                 該当スキー場: <strong className="text-slate-800 font-bold">{filteredAndSortedResorts.length}</strong> 件
+                {selectedRegion === 'all' && !searchQuery.trim() && resortDataList.length < RESORTS.length && (
+                  <span className="ml-1.5 text-slate-400">
+                    （全国登録 {RESORTS.length} 件中・主要ゲレンデ優先表示）
+                  </span>
+                )}
               </span>
               <span className="text-[11px] text-slate-400">
                 ※カードをクリックすると時間別グラフと7日間予測を表示
@@ -388,14 +467,33 @@ export default function App() {
                 ))}
               </div>
             ) : filteredAndSortedResorts.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                {filteredAndSortedResorts.map((item) => (
-                  <ResortCard
-                    key={item.resort.id}
-                    data={item}
-                    onSelect={(d) => setSelectedResortData(d)}
-                  />
-                ))}
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {filteredAndSortedResorts.map((item) => (
+                    <ResortCard
+                      key={item.resort.id}
+                      data={item}
+                      onSelect={(d) => setSelectedResortData(d)}
+                    />
+                  ))}
+                </div>
+
+                {selectedRegion === 'all' && !searchQuery.trim() && resortDataList.length < RESORTS.length && (
+                  <div className="flex flex-col items-center gap-2 pt-2">
+                    <button
+                      onClick={handleLoadRemainingAll}
+                      disabled={loadingAll || refreshing}
+                      className="px-6 py-3 rounded-2xl bg-white hover:bg-sky-50 text-sky-700 font-bold text-xs border border-sky-200 shadow-sm transition-all disabled:opacity-50"
+                    >
+                      {loadingAll
+                        ? `全国スキー場を読み込み中... (${resortDataList.length} / ${RESORTS.length} 件)`
+                        : `全国のローカルスキー場もすべて読み込む（残り ${RESORTS.length - resortDataList.length} 件）`}
+                    </button>
+                    <p className="text-[11px] text-slate-400">
+                      ※地域タブを選ぶか検索すると、対象エリアの全スキー場を自動で取得します
+                    </p>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="text-center py-16 bg-white border border-slate-200 rounded-3xl shadow-sm">
