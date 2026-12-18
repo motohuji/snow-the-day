@@ -84,12 +84,12 @@ export const ResortCard = ({ data, onSelect }) => {
 
         {/* 4大パラメータグリッド (スマホで2x2) */}
         <div className="grid grid-cols-2 gap-1.5 sm:gap-2 text-xs">
-          {/* 12時間降雪 */}
+          {/* 新雪量（現在: 実測12h新雪 / 予報: 予測降雪量） */}
           <div className="p-2 rounded-xl bg-slate-800/50 border border-slate-800">
             <div className="flex items-center justify-between text-slate-400">
               <span className="flex items-center gap-1 text-[10px]">
                 <Snowflake className="w-3 h-3 text-cyan-400 flex-shrink-0" />
-                12h新雪
+                {current.isForecast ? '予測降雪' : '12h新雪'}
               </span>
               <span className="font-outfit font-bold text-cyan-300 text-xs sm:text-sm">
                 {current.freshSnow12h > 0 ? `+${current.freshSnow12h}cm` : '0cm'}
@@ -102,7 +102,7 @@ export const ResortCard = ({ data, onSelect }) => {
             <div className="flex items-center justify-between text-slate-400">
               <span className="flex items-center gap-1 text-[10px]">
                 <Mountain className="w-3 h-3 text-indigo-400 flex-shrink-0" />
-                積雪深
+                {current.isForecast ? '予測積雪' : '積雪深'}
                 {current.isArtificial && (
                   <span className="px-1 py-0.2 rounded text-[9px] bg-sky-500/20 text-sky-300 font-bold">
                     公式
@@ -127,10 +127,12 @@ export const ResortCard = ({ data, onSelect }) => {
             <div className="flex items-center justify-between text-slate-400">
               <span className="flex items-center gap-1 text-[10px]">
                 <Thermometer className="w-3 h-3 text-rose-400 flex-shrink-0" />
-                山頂気温
+                {current.isForecast ? '予想気温' : '山頂気温'}
               </span>
               <span className="font-outfit font-bold text-slate-200 text-xs sm:text-sm">
-                {current.temp > 0 ? `+${current.temp}` : current.temp}℃
+                {current.isForecast && current.tempMin !== undefined && current.tempMax !== undefined
+                  ? `${current.tempMin}〜${current.tempMax}℃`
+                  : `${current.temp > 0 ? `+${current.temp}` : current.temp}℃`}
               </span>
             </div>
           </div>

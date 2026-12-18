@@ -100,9 +100,9 @@ export const SkiMap = ({ resortsData = [], onSelectResort }) => {
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-size: 11px; background: #f8fafc; padding: 6px; border-radius: 8px; margin-bottom: 8px; border: 1px solid #e2e8f0;">
             <div>スコア: <strong>${score}点</strong></div>
             <div>天気: <strong>${current.weatherInfo ? current.weatherInfo.label : '-'}</strong></div>
-            <div>積雪深: <strong>${current.snowDepthCm}cm</strong></div>
-            <div>12h新雪: <strong>+${current.freshSnow12h}cm</strong></div>
-            <div>山頂気温: <strong>${current.temp}℃</strong></div>
+            <div>${current.isForecast ? '予測積雪' : '積雪深'}: <strong>${current.snowDepthCm}cm</strong></div>
+            <div>${current.isForecast ? '予測降雪' : '12h新雪'}: <strong>+${current.freshSnow12h}cm</strong></div>
+            <div>${current.isForecast ? '予想気温' : '山頂気温'}: <strong>${current.temp}℃</strong></div>
             <div>風速: <strong>${current.windSpeed}m/s</strong></div>
           </div>
           <button id="leaflet-btn-${resort.id}" style="

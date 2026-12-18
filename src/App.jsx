@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { REGIONS, RESORTS } from './data/resorts';
 import { PRESETS } from './utils/scoring';
-import { fetchAllResortsWeather, rescoreCachedResorts } from './utils/weatherApi';
+import { fetchAllResortsWeather, rescoreCachedResorts, getResortViewForDay } from './utils/weatherApi';
 import { Navbar } from './components/Navbar';
 import { ResortCard } from './components/ResortCard';
 import { DetailModal } from './components/DetailModal';
@@ -20,7 +20,8 @@ import {
   Sliders,
   Filter,
   MapPin,
-  LayoutGrid
+  LayoutGrid,
+  Calendar
 } from 'lucide-react';
 
 const STORAGE_KEY = 'ski_the_day_weights_v1';
@@ -42,6 +43,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingAll, setLoadingAll] = useState(false);
   const [selectedRegion, setSelectedRegion] = useState('all');
+  const [selectedDayIndex, setSelectedDayIndex] = useState(0); // 0 = 現在・今日（実測新雪）, 1..6 = 予報（予測降雪）
   const [sortBy, setSortBy] = useState('score'); // 'score' | 'freshSnow' | 'snowDepth' | 'wind' | 'temp'
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedResortData, setSelectedResortData] = useState(null);
@@ -197,9 +199,43 @@ export default function App() {
     }
   };
 
+  // 7日間の日程タブ候補（データ取得前でもローカル日付から即時生成）
+  const forecastDayOptions = useMemo(() => {
+    const sampleDaily = resortDataList.find((item) => item.dailyForecast?.length >= 7)?.dailyForecast;
+    if (sampleDaily) {
+      return sampleDaily.slice(0, 7).map((d, idx) => ({
+        idx,
+        date: d.date,
+        dayName: d.dayName,
+        dayOfWeek: d.dayOfWeek,
+        shortLabel: idx === 0 ? '現在・今日' : idx === 1 ? '明日' : idx === 2 ? '明後日' : `${idx}日後`
+      }));
+    }
+    const dayNames = ['日', '月', '火', '水', '木', '金', '土'];
+    return Array.from({ length: 7 }, (_, idx) => {
+      const dt = new Date();
+      dt.setDate(dt.getDate() + idx);
+      const dayOfWeek = dt.getDay();
+      return {
+        idx,
+        date: `${dt.getMonth() + 1}/${dt.getDate()}`,
+        dayName: dayNames[dayOfWeek],
+        dayOfWeek,
+        shortLabel: idx === 0 ? '現在・今日' : idx === 1 ? '明日' : idx === 2 ? '明後日' : `${idx}日後`
+      };
+    });
+  }, [resortDataList]);
+
+  const activeDayOption = forecastDayOptions[selectedDayIndex] || forecastDayOptions[0];
+
+  // 選択中の日程に応じたデータ変換（0=現在・実測新雪 / 1〜6=予報・予測降雪）
+  const dayAdjustedResorts = useMemo(() => {
+    return resortDataList.map((item) => getResortViewForDay(item, selectedDayIndex));
+  }, [resortDataList, selectedDayIndex]);
+
   // フィルタリング & ソート
   const filteredAndSortedResorts = useMemo(() => {
-    let list = [...resortDataList];
+    let list = [...dayAdjustedResorts];
 
     // 地域フィルター
     if (selectedRegion !== 'all') {
@@ -239,13 +275,13 @@ export default function App() {
     });
 
     return list;
-  }, [resortDataList, selectedRegion, sortBy, searchQuery]);
+  }, [dayAdjustedResorts, selectedRegion, sortBy, searchQuery]);
 
-  // 今日のトップスキー場
+  // 選択日程のトップスキー場
   const topResort = useMemo(() => {
-    if (!resortDataList.length) return null;
-    return [...resortDataList].sort((a, b) => b.scoreResult.score - a.scoreResult.score)[0];
-  }, [resortDataList]);
+    if (!dayAdjustedResorts.length) return null;
+    return [...dayAdjustedResorts].sort((a, b) => b.scoreResult.score - a.scoreResult.score)[0];
+  }, [dayAdjustedResorts]);
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-800 pb-20 selection:bg-sky-500 selection:text-white">
@@ -258,7 +294,76 @@ export default function App() {
         lastUpdated={lastUpdated}
       />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-8">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 space-y-6">
+        {/* 日程セレクターバー: 現在(実測新雪)〜6日先予報(予測降雪) */}
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 sm:p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+              <Calendar className="w-4 h-4 text-sky-600" />
+              <span>滑走日・予報日を選択</span>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                selectedDayIndex === 0
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-sky-50 text-sky-700 border-sky-200'
+              }`}
+            >
+              <Snowflake className="w-3 h-3" />
+              {selectedDayIndex === 0
+                ? '現在・実況：実際の新雪量（直近12h）でスコア算出'
+                : `${activeDayOption.date}(${activeDayOption.dayName}) 予報：予測降雪量でスコア算出`}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+            {forecastDayOptions.map((opt) => {
+              const active = selectedDayIndex === opt.idx;
+              const isSat = opt.dayOfWeek === 6;
+              const isSun = opt.dayOfWeek === 0;
+              return (
+                <button
+                  key={opt.idx}
+                  onClick={() => setSelectedDayIndex(opt.idx)}
+                  className={`flex flex-col items-center justify-center min-w-[78px] sm:min-w-[92px] px-3 py-2 rounded-xl border transition-all flex-shrink-0 ${
+                    active
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-md shadow-sky-500/20'
+                      : 'bg-slate-50 hover:bg-sky-50/70 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`text-[10px] font-bold leading-none mb-1 ${
+                      active
+                        ? 'text-sky-100'
+                        : opt.idx === 0
+                        ? 'text-emerald-600'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {opt.shortLabel}
+                  </span>
+                  <span className="text-xs sm:text-sm font-black font-outfit leading-tight">
+                    {opt.date}
+                    <span
+                      className={`ml-0.5 text-[11px] ${
+                        active
+                          ? 'text-white'
+                          : isSun
+                          ? 'text-rose-500'
+                          : isSat
+                          ? 'text-sky-600'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      ({opt.dayName})
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         {/* ヒーローセクション: 明るいスノーホワイト＆スカイブルー */}
         {topResort && (
           <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-white via-sky-50/70 to-white border border-sky-200/90 p-6 sm:p-8 shadow-xl backdrop-blur-xl">
@@ -269,7 +374,9 @@ export default function App() {
               <div className="space-y-3 max-w-xl text-center lg:text-left">
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-100 border border-sky-300 text-sky-700 text-xs font-black tracking-wider uppercase">
                   <Sparkles className="w-3.5 h-3.5 text-sky-600" />
-                  本日の全国最高スコア
+                  {selectedDayIndex === 0
+                    ? '本日の全国最高スコア（現在・実況）'
+                    : `${activeDayOption.date}(${activeDayOption.dayName}) 予報の全国最高スコア`}
                 </div>
 
                 <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
@@ -292,12 +399,16 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-center lg:justify-start gap-4 pt-2 text-xs">
                   <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200/90 shadow-sm">
                     <Snowflake className="w-4 h-4 text-sky-600" />
-                    <span className="text-slate-600">12h新雪: </span>
+                    <span className="text-slate-600">
+                      {topResort.current.isForecast ? '予測降雪: ' : '12h新雪: '}
+                    </span>
                     <strong className="text-sky-700 font-bold font-outfit">+{topResort.current.freshSnow12h}cm</strong>
                   </div>
                   <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200/90 shadow-sm">
                     <Mountain className="w-4 h-4 text-indigo-600" />
-                    <span className="text-slate-600">積雪: </span>
+                    <span className="text-slate-600">
+                      {topResort.current.isForecast ? '予測積雪: ' : '積雪: '}
+                    </span>
                     <strong className="text-slate-900 font-bold font-outfit">{topResort.current.snowDepthCm}cm</strong>
                   </div>
                   <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200/90 shadow-sm">
@@ -417,7 +528,9 @@ export default function App() {
                 className="bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 py-2 px-3 rounded-xl focus:outline-none focus:border-sky-500 cursor-pointer shadow-sm"
               >
                 <option value="score">🏆 総合スコア順 (おすすめ)</option>
-                <option value="freshSnow">❄️ 12h新雪量順</option>
+                <option value="freshSnow">
+                  {selectedDayIndex === 0 ? '❄️ 12h新雪量順 (実況)' : '❄️ 予測降雪量順 (予報)'}
+                </option>
                 <option value="snowDepth">🏔️ 積雪深順</option>
                 <option value="temp">🌡️ 気温が低い順 (冷え込み)</option>
                 <option value="wind">💨 風が穏やかな順</option>

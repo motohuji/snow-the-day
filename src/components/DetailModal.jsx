@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 export const DetailModal = ({ data, weights, onClose }) => {
-  const [activeTab, setActiveTab] = useState('hourly'); // 'hourly' | 'daily' | 'factors'
+  const [activeTab, setActiveTab] = useState(data?.current?.isForecast ? 'factors' : 'hourly'); // 'hourly' | 'daily' | 'factors'
   if (!data) return null;
 
   const { resort, current, scoreResult, next24Hours, dailyForecast } = data;
@@ -22,15 +22,17 @@ export const DetailModal = ({ data, weights, onClose }) => {
 
   const factorRows = [
     {
-      label: '12h新雪量',
+      label: current.isForecast ? '予測降雪量 (24h)' : '12h新雪量 (実況)',
       icon: <Snowflake className="w-3.5 h-3.5 text-cyan-400" />,
       actual: `${current.freshSnow12h} cm`,
       score: factors.freshSnow,
       weight: weights.freshSnow,
-      desc: '夜間〜早朝のまとまった降雪があるほど高得点'
+      desc: current.isForecast
+        ? `${current.forecastLabel || '予報日'}の予測降雪量からスコアを算出`
+        : '直近12時間の実際の新雪量からスコアを算出'
     },
     {
-      label: 'ゲレンデ積雪深',
+      label: current.isForecast ? 'ゲレンデ予測積雪深' : 'ゲレンデ積雪深',
       icon: <Mountain className="w-3.5 h-3.5 text-indigo-400" />,
       actual: current.isArtificial
         ? `${current.snowDepthCm} cm (公式・人工) / 気象:${current.openMeteoSnowDepthCm ?? 0} cm`
@@ -44,7 +46,10 @@ export const DetailModal = ({ data, weights, onClose }) => {
     {
       label: '山頂気温・雪質',
       icon: <Thermometer className="w-3.5 h-3.5 text-rose-400" />,
-      actual: `${current.temp} ℃`,
+      actual:
+        current.isForecast && current.tempMin !== undefined && current.tempMax !== undefined
+          ? `${current.temp} ℃ (最低 ${current.tempMin}℃ / 最高 ${current.tempMax}℃)`
+          : `${current.temp} ℃`,
       score: factors.temperature,
       weight: weights.temperature,
       desc: '-10℃〜-3℃のドライパウダー帯が最高得点'
@@ -91,6 +96,15 @@ export const DetailModal = ({ data, weights, onClose }) => {
             <div className="flex items-center gap-1.5 mb-1 flex-wrap">
               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-sky-400 border border-sky-400/20">
                 {resort.prefecture}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                  current.isForecast
+                    ? 'bg-sky-500/20 text-sky-300 border-sky-400/30'
+                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
+                }`}
+              >
+                {current.isForecast ? current.forecastLabel : '現在・実況'}
               </span>
               <span className="text-xs text-slate-400 truncate">{resort.areaName}</span>
               <span className="text-slate-600 hidden xs:inline">•</span>

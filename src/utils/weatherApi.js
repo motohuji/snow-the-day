@@ -29,6 +29,21 @@ const loadPersistentCache = () => {
   }
 };
 
+// hourly から各日09:00時点の予測積雪深(m)を抽出（日別予報の精度向上＆キャッシュ軽量化）
+const extractDailySnowDepthM = (hourly, daily) => {
+  if (Array.isArray(daily?.snow_depth_daytime)) return daily.snow_depth_daytime;
+  if (!daily?.time?.length || !hourly?.time?.length || !hourly?.snow_depth?.length) return null;
+  return daily.time.map((dStr) => {
+    // その日の09:00（スキー開始時間帯）のインデックスを探す
+    const targetPrefix = `${dStr}T09:`;
+    let idx = hourly.time.findIndex((t) => typeof t === 'string' && t.startsWith(targetPrefix));
+    if (idx === -1) {
+      idx = hourly.time.findIndex((t) => typeof t === 'string' && t.startsWith(dStr));
+    }
+    return idx !== -1 ? (hourly.snow_depth[idx] ?? null) : null;
+  });
+};
+
 // キャッシュを軽量化して localStorage へ保存（必要時間範囲のみ保持して容量節約）
 const trimWeatherDataForStorage = (data) => {
   if (!data?.hourly?.time?.length) return data;
@@ -45,6 +60,7 @@ const trimWeatherDataForStorage = (data) => {
   const start = Math.max(0, curIdx - 14);
   const end = Math.min(data.hourly.time.length, curIdx + 36);
   const sliceArr = (arr) => (Array.isArray(arr) ? arr.slice(start, end) : []);
+  const snowDepthDaytime = extractDailySnowDepthM(data.hourly, data.daily);
 
   return {
     hourly: {
@@ -57,6 +73,11 @@ const trimWeatherDataForStorage = (data) => {
       wind_gusts_10m: sliceArr(data.hourly.wind_gusts_10m)
     },
     daily: data.daily
+      ? {
+          ...data.daily,
+          ...(snowDepthDaytime ? { snow_depth_daytime: snowDepthDaytime } : {})
+        }
+      : data.daily
   };
 };
 
@@ -391,24 +412,49 @@ export const processWeatherData = (resort, data, weights, meta = {}) => {
     });
   }
 
-  // 7日間のデイリー予報
+  // 7日間のデイリー予報（予測降雪量＆予測積雪深ベースでスコア算出）
   const dailyForecast = [];
   const daily = data.daily;
-  if (daily?.time?.length) {
-    daily.time.forEach((dStr, idx) => {
-      const dDate = new Date(dStr);
-      const dayName = ['日', '月', '火', '水', '木', '金', '土'][dDate.getDay()];
-      const dSnowSum = daily.snowfall_sum?.[idx] || 0;
-      const dTempMax = Math.round(daily.temperature_2m_max?.[idx] || 0);
-      const dTempMin = Math.round(daily.temperature_2m_min?.[idx] || 0);
-      const dWindMax = Math.round(daily.wind_speed_10m_max?.[idx] || 0);
-      const dWeatherCode = daily.weather_code?.[idx] || 0;
+  const dailySnowDepthM = extractDailySnowDepthM(hourly, daily);
 
+  if (daily?.time?.length) {
+    let cumulativeForecastSnowCm = 0;
+
+    daily.time.forEach((dStr, idx) => {
+      const [y, m, d] = dStr.split('-').map(Number);
+      const dDate = new Date(y, (m || 1) - 1, d || 1);
+      const dayOfWeek = dDate.getDay();
+      const dayName = ['日', '月', '火', '水', '木', '金', '土'][dayOfWeek];
+      const dSnowSum = Math.round((daily.snowfall_sum?.[idx] || 0) * 10) / 10;
+      const dTempMax = Math.round((daily.temperature_2m_max?.[idx] ?? 0) * 10) / 10;
+      const dTempMin = Math.round((daily.temperature_2m_min?.[idx] ?? 0) * 10) / 10;
+      const dAvgTemp = Math.round(((dTempMax + dTempMin) / 2) * 10) / 10;
+      const dWindMax = Math.round((daily.wind_speed_10m_max?.[idx] ?? 0) * 10) / 10;
+      const dWindSpeed = Math.round(dWindMax * 0.7 * 10) / 10;
+      const dWeatherCode = daily.weather_code?.[idx] ?? 0;
+
+      if (idx > 0) {
+        cumulativeForecastSnowCm += dSnowSum;
+      }
+
+      // その日のOpen-Meteo予測積雪深（cm）
+      const hourlyDepthM = dailySnowDepthM?.[idx];
+      const dOpenMeteoDepthCm =
+        hourlyDepthM !== null && hourlyDepthM !== undefined
+          ? Math.round(hourlyDepthM * 100)
+          : Math.round(openMeteoSnowDepthCm + cumulativeForecastSnowCm * 0.7);
+
+      // 人工雪オープン中ゲレンデはベース積雪を保証
+      const dSnowDepthCm = isArtificialActive
+        ? Math.max(dOpenMeteoDepthCm, snowDepthCm)
+        : dOpenMeteoDepthCm;
+
+      // 予報日は「予測降雪量 (dSnowSum)」を使ってスコア付け
       const dFactors = calculateFactorScores({
         freshSnow12h: dSnowSum,
-        snowDepthCm: snowDepthCm,
-        temp: (dTempMax + dTempMin) / 2,
-        windSpeed: dWindMax * 0.7,
+        snowDepthCm: dSnowDepthCm,
+        temp: dAvgTemp,
+        windSpeed: dWindSpeed,
         windGust: dWindMax,
         weatherCode: dWeatherCode
       });
@@ -418,22 +464,31 @@ export const processWeatherData = (resort, data, weights, meta = {}) => {
       });
 
       dailyForecast.push({
+        isoDate: dStr,
         date: `${dDate.getMonth() + 1}/${dDate.getDate()}`,
         dayName,
+        dayOfWeek,
         isToday: idx === 0,
         weatherCode: dWeatherCode,
         weatherInfo: dFactors.weatherInfo,
-        tempMax: dTempMax,
-        tempMin: dTempMin,
-        snowfallSum: Math.round(dSnowSum * 10) / 10,
-        windMax: dWindMax,
+        temp: dAvgTemp,
+        tempMax: Math.round(dTempMax),
+        tempMin: Math.round(dTempMin),
+        snowfallSum: dSnowSum,
+        snowDepthCm: dSnowDepthCm,
+        openMeteoSnowDepthCm: dOpenMeteoDepthCm,
+        windSpeed: dWindSpeed,
+        windMax: Math.round(dWindMax),
+        windGust: dWindMax,
+        factors: dFactors,
         score: dResult.score,
-        badge: dResult.badge
+        badge: dResult.badge,
+        scoreResult: dResult
       });
     });
   }
 
-  // 現時点の総合スコア
+  // 現時点の総合スコア（実際の新雪量: 直近12h新雪ベース）
   const factors = calculateFactorScores({
     freshSnow12h: Math.round(freshSnow12h * 10) / 10,
     snowDepthCm,
@@ -461,12 +516,48 @@ export const processWeatherData = (resort, data, weights, meta = {}) => {
       time: new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }),
       isArtificial: isArtificialActive,
       artificialNote,
-      isFallback: !!meta.isFallback
+      isFallback: !!meta.isFallback,
+      isForecast: false
     },
     factors,
     scoreResult,
     next24Hours,
     dailyForecast
+  };
+};
+
+/**
+ * 選択中の日程（0 = 現在・実況 / 1〜6 = 翌日以降の予報）に応じた表示用オブジェクトを生成
+ * - 現在 (dayIndex === 0): 実際の新雪量（直近12h）で算出したスコア
+ * - 予報 (dayIndex >= 1): 予測降雪量（daily.snowfall_sum）で算出したスコア
+ */
+export const getResortViewForDay = (item, dayIndex = 0) => {
+  if (!item || dayIndex === 0 || !item.dailyForecast?.[dayIndex]) {
+    return item;
+  }
+
+  const day = item.dailyForecast[dayIndex];
+  return {
+    ...item,
+    current: {
+      ...item.current,
+      freshSnow12h: day.snowfallSum,
+      snowDepthCm: day.snowDepthCm,
+      openMeteoSnowDepthCm: day.openMeteoSnowDepthCm,
+      temp: day.temp,
+      tempMax: day.tempMax,
+      tempMin: day.tempMin,
+      windSpeed: day.windSpeed,
+      windGust: day.windGust,
+      weatherCode: day.weatherCode,
+      weatherInfo: day.weatherInfo,
+      isForecast: true,
+      forecastDate: day.date,
+      forecastDayName: day.dayName,
+      forecastLabel: `${day.date}(${day.dayName}) 予報`
+    },
+    factors: day.factors,
+    scoreResult: day.scoreResult
   };
 };
 
