@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { PRESETS } from '../utils/scoring';
-import { X, Sliders, RotateCcw, Check, Sparkles, Snowflake, Mountain, Thermometer, Wind, Cloud } from 'lucide-react';
+import { X, Sliders, RotateCcw, Check, Sparkles, Snowflake, Mountain, Thermometer, Wind, Cloud, Sun } from 'lucide-react';
 
 export const WeightSettingsModal = ({ weights, onSave, onClose }) => {
   const [currentWeights, setCurrentWeights] = useState({ ...weights });
@@ -131,19 +131,29 @@ export const WeightSettingsModal = ({ weights, onSave, onClose }) => {
           <div className="grid grid-cols-2 gap-2.5">
             {PRESETS.map((p) => {
               const active = selectedPresetId === p.id;
+              const isSunny = p.id === 'sunny';
               return (
                 <button
                   key={p.id}
                   onClick={() => handlePresetSelect(p)}
                   className={`p-3 rounded-2xl border text-left transition-all ${
+                    isSunny ? 'col-span-2' : ''
+                  } ${
                     active
-                      ? 'bg-sky-50 border-sky-400 text-slate-900 shadow-sm ring-1 ring-sky-400/30'
+                      ? isSunny
+                        ? 'bg-amber-50 border-amber-400 text-slate-900 shadow-sm ring-1 ring-amber-400/30'
+                        : 'bg-sky-50 border-sky-400 text-slate-900 shadow-sm ring-1 ring-sky-400/30'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
                   }`}
                 >
                   <div className="flex items-center justify-between mb-1">
-                    <span className="font-bold text-xs text-slate-900">{p.name}</span>
-                    {active && <Check className="w-3.5 h-3.5 text-sky-600 font-bold" />}
+                    <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
+                      {isSunny && <Sun className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />}
+                      {p.name}
+                    </span>
+                    {active && (
+                      <Check className={`w-3.5 h-3.5 font-bold ${isSunny ? 'text-amber-600' : 'text-sky-600'}`} />
+                    )}
                   </div>
                   <div className="text-[10px] text-slate-500 line-clamp-2 leading-relaxed">
                     {p.desc}

@@ -23,6 +23,12 @@ export const PRESETS = [
     name: 'グルーミング・爽快',
     desc: '十分なベース積雪と視界良好な圧雪バーンでの滑走重視',
     weights: { freshSnow: 10, snowDepth: 30, temperature: 15, wind: 25, weather: 20 }
+  },
+  {
+    id: 'sunny',
+    name: '晴天・ブルーバード',
+    desc: '快晴・晴天率と視界の良さを最重要視（青空・絶景滑走向き）',
+    weights: { freshSnow: 5, snowDepth: 15, temperature: 15, wind: 20, weather: 45 }
   }
 ];
 
@@ -181,15 +187,43 @@ export const calculateTotalScore = (factors, weights, options = {}) => {
     };
   }
 
+  const userTotalWeight =
+    weights.freshSnow + weights.snowDepth + weights.temperature + weights.wind + weights.weather;
+  const isSunnyPriority = (weights.weather / (userTotalWeight || 100)) >= 0.4;
+
+  // 晴天重視モード時は「快晴・晴れ」を強く優遇し、曇天・降雪（視界低下）との差を明確化
+  let effectiveWeatherScore = factors.weather;
+  if (isSunnyPriority && factors.weatherInfo) {
+    const wType = factors.weatherInfo.type;
+    if (wType === 'clear') {
+      effectiveWeatherScore = factors.weather; // 快晴100 / ほぼ晴れ90
+    } else if (wType === 'partly-cloudy') {
+      effectiveWeatherScore = 75;
+    } else if (wType === 'cloudy') {
+      effectiveWeatherScore = 45;
+    } else if (wType === 'snow') {
+      effectiveWeatherScore = 45;
+    } else if (wType === 'fog') {
+      effectiveWeatherScore = 20;
+    } else {
+      effectiveWeatherScore = 10;
+    }
+  }
+
+  const effectiveFactors =
+    effectiveWeatherScore === factors.weather
+      ? factors
+      : { ...factors, weather: effectiveWeatherScore };
+
   const totalWeight = effectiveWeights.freshSnow + effectiveWeights.snowDepth + effectiveWeights.temperature + effectiveWeights.wind + effectiveWeights.weather;
   const normWeight = (w) => (w / (totalWeight || 100));
 
   let rawScore =
-    factors.freshSnow * normWeight(effectiveWeights.freshSnow) +
-    factors.snowDepth * normWeight(effectiveWeights.snowDepth) +
-    factors.temperature * normWeight(effectiveWeights.temperature) +
-    factors.wind * normWeight(effectiveWeights.wind) +
-    factors.weather * normWeight(effectiveWeights.weather);
+    effectiveFactors.freshSnow * normWeight(effectiveWeights.freshSnow) +
+    effectiveFactors.snowDepth * normWeight(effectiveWeights.snowDepth) +
+    effectiveFactors.temperature * normWeight(effectiveWeights.temperature) +
+    effectiveFactors.wind * normWeight(effectiveWeights.wind) +
+    effectiveFactors.weather * normWeight(effectiveWeights.weather);
 
   // 積雪不足・積雪ゼロ時のハードキャップ
   // 積雪深が15cm未満の場合は滑走不可（オフシーズン／雪待ち）
@@ -282,6 +316,6 @@ export const calculateTotalScore = (factors, weights, options = {}) => {
   return {
     score: finalScore,
     badge,
-    factors
+    factors: effectiveFactors
   };
 };
