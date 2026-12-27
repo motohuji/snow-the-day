@@ -157,6 +157,30 @@ export const RESORTS = [
     baseElevation: 1100,
     tag: '日本屈指のバックカントリー聖地'
   },
+  {
+    id: 'northern-arc-resort',
+    name: 'ノーザンアークリゾートスキー場',
+    region: 'hokkaido',
+    prefecture: '北海道',
+    areaName: '北見市端野町',
+    lat: 43.8699,
+    lng: 143.9224,
+    topElevation: 308,
+    baseElevation: 90,
+    tag: '北見・オホーツク圏・晴天率高＆ナイター'
+  },
+  {
+    id: 'bihoro-lily-yama',
+    name: '美幌町 リリー山スキー場',
+    region: 'hokkaido',
+    prefecture: '北海道',
+    areaName: '美幌町美禽',
+    lat: 43.8364,
+    lng: 144.0870,
+    topElevation: 97,
+    baseElevation: 12,
+    tag: '美幌町営・ファミリー＆ナイター滑走'
+  },
 
   // ==========================================
   // 2. 東北 (16 resorts)
