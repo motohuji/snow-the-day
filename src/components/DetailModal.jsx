@@ -57,7 +57,10 @@ export const DetailModal = ({ data, weights, onClose }) => {
     {
       label: '風速 (リフト運行)',
       icon: <Wind className="w-3.5 h-3.5 text-sky-400" />,
-      actual: `${current.windSpeed} m/s`,
+      actual:
+        current.windGust !== undefined
+          ? `${current.windSpeed} m/s (突風 ${current.windGust} m/s)`
+          : `${current.windSpeed} m/s`,
       score: factors.wind,
       weight: weights.wind,
       desc: '風が穏やかなほど高得点。突風15m/s以上は運休リスク大減点'
@@ -153,10 +156,22 @@ export const DetailModal = ({ data, weights, onClose }) => {
             </div>
           </div>
 
-          <div className="text-center p-2 sm:p-3 rounded-xl bg-slate-800/70 border border-slate-700 flex-shrink-0 min-w-[72px] sm:min-w-[90px]">
+          <div className="text-center p-2 sm:p-3 rounded-xl bg-slate-800/70 border border-slate-700 flex-shrink-0 min-w-[82px] sm:min-w-[100px]">
             <WeatherIcon name={current.weatherInfo.icon} className="w-6 h-6 sm:w-8 sm:h-8 mx-auto" />
             <div className="text-[10px] sm:text-xs font-bold text-white mt-0.5">{current.weatherInfo.label}</div>
             <div className="text-[10px] text-sky-300 font-outfit">{current.temp}℃</div>
+            <div
+              className={`mt-0.5 flex items-center justify-center gap-0.5 text-[10px] font-outfit font-bold ${
+                current.windSpeed >= 10 || current.windGust >= 15
+                  ? 'text-rose-400'
+                  : current.windSpeed >= 7
+                  ? 'text-amber-300'
+                  : 'text-slate-300'
+              }`}
+            >
+              <Wind className="w-2.5 h-2.5 flex-shrink-0" />
+              <span>{current.windSpeed}m/s</span>
+            </div>
           </div>
         </div>
 
@@ -200,109 +215,187 @@ export const DetailModal = ({ data, weights, onClose }) => {
         {/* タブコンテンツ */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
           {/* 1. 24時間推移 */}
-          {activeTab === 'hourly' && (
-            <div>
-              <div className="text-[11px] text-slate-400 mb-2.5 flex items-center justify-between">
-                <span>時間帯別のコンディション予測</span>
-                <span className="text-[10px] text-sky-400">横スワイプ可能 →</span>
-              </div>
-              <div className="overflow-x-auto pb-2 scrollbar-none -mx-1 px-1">
-                <div className="flex gap-2 min-w-max">
-                  {next24Hours.map((h, i) => (
-                    <div
-                      key={i}
-                      className={`flex flex-col items-center justify-between p-2.5 rounded-xl border min-w-[64px] sm:min-w-[72px] text-center transition-all ${
-                        i === 0
-                          ? 'bg-sky-950/40 border-sky-400/60 shadow-md'
-                          : 'bg-slate-800/40 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="text-[11px] font-semibold text-slate-400">
-                        {h.time}
-                      </div>
-                      <div className="my-1">
-                        <WeatherIcon name={h.weatherInfo.icon} className="w-5 h-5 sm:w-6 sm:h-6" />
-                      </div>
-                      <div className="text-xs font-bold text-white font-outfit">
-                        {h.temp}℃
-                      </div>
-                      <div className="text-[10px] text-cyan-300 font-medium font-outfit mt-0.5">
-                        {h.snowfall > 0 ? `+${h.snowfall}cm` : '-'}
-                      </div>
-                      <div
-                        className="w-full py-0.5 rounded-md text-[10px] font-outfit font-black mt-1.5"
-                        style={{
-                          backgroundColor: h.badge.bgLight,
-                          color: h.badge.color
-                        }}
-                      >
-                        {h.score}
-                      </div>
-                    </div>
-                  ))}
+          {activeTab === 'hourly' && (() => {
+            const maxWind24h = next24Hours.length
+              ? Math.max(...next24Hours.map((h) => h.windSpeed || 0))
+              : 0;
+            const maxGust24h = next24Hours.length
+              ? Math.max(...next24Hours.map((h) => h.windGust ?? h.windSpeed ?? 0))
+              : 0;
+            const windRiskLevel =
+              maxWind24h >= 12 || maxGust24h >= 16
+                ? { label: '強風・リフト運休注意', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40' }
+                : maxWind24h >= 8 || maxGust24h >= 12
+                ? { label: 'やや強風・山頂リフト注意', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40' }
+                : { label: '風穏やか・運行良好見込み', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
+
+            return (
+              <div className="space-y-3">
+                {/* 24時間 風の予報サマリー */}
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-800/50 border border-slate-700/70 text-[11px]">
+                  <div className="flex items-center gap-2 text-slate-300">
+                    <Wind className="w-4 h-4 text-sky-400 flex-shrink-0" />
+                    <span>
+                      24h風の予報: 最大 <strong className="text-white font-outfit">{Math.round(maxWind24h * 10) / 10}m/s</strong>
+                      {maxGust24h > 0 && (
+                        <span className="text-slate-400 ml-1">
+                          (突風 <strong className="text-slate-200 font-outfit">{Math.round(maxGust24h * 10) / 10}m/s</strong>)
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${windRiskLevel.cls}`}>
+                    {windRiskLevel.label}
+                  </span>
+                </div>
+
+                <div className="text-[11px] text-slate-400 flex items-center justify-between">
+                  <span>時間帯別の天気・降雪・風速予測</span>
+                  <span className="text-[10px] text-sky-400">横スワイプ可能 →</span>
+                </div>
+                <div className="overflow-x-auto pb-2 scrollbar-none -mx-1 px-1">
+                  <div className="flex gap-2 min-w-max">
+                    {next24Hours.map((h, i) => {
+                      const isStrongWind = (h.windSpeed || 0) >= 10 || (h.windGust || 0) >= 15;
+                      const isModWind = !isStrongWind && ((h.windSpeed || 0) >= 7 || (h.windGust || 0) >= 11);
+                      return (
+                        <div
+                          key={i}
+                          className={`flex flex-col items-center justify-between p-2.5 rounded-xl border min-w-[68px] sm:min-w-[76px] text-center transition-all ${
+                            i === 0
+                              ? 'bg-sky-950/40 border-sky-400/60 shadow-md'
+                              : isStrongWind
+                              ? 'bg-rose-950/20 border-rose-500/40'
+                              : 'bg-slate-800/40 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold text-slate-400">
+                            {h.time}
+                          </div>
+                          <div className="my-1">
+                            <WeatherIcon name={h.weatherInfo.icon} className="w-5 h-5 sm:w-6 sm:h-6" />
+                          </div>
+                          <div className="text-xs font-bold text-white font-outfit">
+                            {h.temp}℃
+                          </div>
+                          <div className="text-[10px] text-cyan-300 font-medium font-outfit mt-0.5">
+                            {h.snowfall > 0 ? `+${h.snowfall}cm` : '-'}
+                          </div>
+                          {/* 時間帯別の風速・突風 */}
+                          <div
+                            className={`mt-1 flex items-center justify-center gap-0.5 text-[10px] font-outfit font-bold ${
+                              isStrongWind
+                                ? 'text-rose-400'
+                                : isModWind
+                                ? 'text-amber-300'
+                                : 'text-sky-300'
+                            }`}
+                            title={h.windGust ? `平均 ${h.windSpeed}m/s / 突風 ${h.windGust}m/s` : `風速 ${h.windSpeed}m/s`}
+                          >
+                            <Wind className="w-2.5 h-2.5 flex-shrink-0" />
+                            <span>{Math.round(h.windSpeed)}m/s</span>
+                          </div>
+                          {h.windGust >= 12 && (
+                            <div className="text-[9px] text-rose-300/90 font-outfit leading-none mt-0.5">
+                              突風{Math.round(h.windGust)}
+                            </div>
+                          )}
+                          <div
+                            className="w-full py-0.5 rounded-md text-[10px] font-outfit font-black mt-1.5"
+                            style={{
+                              backgroundColor: h.badge.bgLight,
+                              color: h.badge.color
+                            }}
+                          >
+                            {h.score}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 2. 週間7日予報 */}
           {activeTab === 'daily' && (
             <div className="space-y-1.5">
-              <div className="text-[11px] text-slate-400 mb-1">
-                今後7日間の日別スノースコア予測
+              <div className="text-[11px] text-slate-400 mb-1 flex items-center justify-between">
+                <span>今後7日間の日別予報（気温・降雪・最大風速・スコア）</span>
               </div>
-              {dailyForecast.map((d, i) => (
-                <div
-                  key={i}
-                  className={`flex items-center justify-between p-2.5 rounded-xl border transition-colors text-xs gap-2 ${
-                    d.isToday
-                      ? 'bg-sky-950/30 border-sky-500/40'
-                      : 'bg-slate-800/30 border-slate-800/80 hover:bg-slate-800/50'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-[78px]">
-                    <span className="font-outfit font-bold text-white">
-                      {d.date}
-                    </span>
-                    <span
-                      className={`text-[10px] font-bold ${
-                        d.dayName === '日'
-                          ? 'text-rose-400'
-                          : d.dayName === '土'
-                          ? 'text-sky-400'
-                          : 'text-slate-400'
-                      }`}
-                    >
-                      ({d.dayName})
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1 min-w-[90px]">
-                    <WeatherIcon name={d.weatherInfo.icon} className="w-4 h-4 flex-shrink-0" />
-                    <span className="text-[11px] text-slate-300 truncate">{d.weatherInfo.label}</span>
-                  </div>
-
-                  <div className="text-slate-300 text-[11px] font-outfit text-right min-w-[65px]">
-                    <span className="text-rose-300">{d.tempMax}℃</span>
-                    <span className="text-slate-500 mx-0.5">/</span>
-                    <span className="text-sky-300">{d.tempMin}℃</span>
-                  </div>
-
-                  <div className="text-xs text-cyan-300 font-bold font-outfit text-right min-w-[45px]">
-                    {d.snowfallSum > 0 ? `+${d.snowfallSum}cm` : '-'}
-                  </div>
-
+              {dailyForecast.map((d, i) => {
+                const maxW = d.windMax ?? Math.round(d.windGust ?? d.windSpeed ?? 0);
+                const isStrongDayWind = maxW >= 12;
+                const isModDayWind = !isStrongDayWind && maxW >= 8;
+                return (
                   <div
-                    className="px-2 py-0.5 rounded-lg text-xs font-outfit font-black min-w-[38px] text-center"
-                    style={{
-                      backgroundColor: d.badge.bgLight,
-                      color: d.badge.color
-                    }}
+                    key={i}
+                    className={`flex items-center justify-between p-2.5 rounded-xl border transition-colors text-xs gap-1.5 sm:gap-2 ${
+                      d.isToday
+                        ? 'bg-sky-950/30 border-sky-500/40'
+                        : 'bg-slate-800/30 border-slate-800/80 hover:bg-slate-800/50'
+                    }`}
                   >
-                    {d.score}
+                    <div className="flex items-center gap-1 min-w-[68px] sm:min-w-[78px]">
+                      <span className="font-outfit font-bold text-white">
+                        {d.date}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold ${
+                          d.dayName === '日'
+                            ? 'text-rose-400'
+                            : d.dayName === '土'
+                            ? 'text-sky-400'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        ({d.dayName})
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1 min-w-[68px] sm:min-w-[88px]">
+                      <WeatherIcon name={d.weatherInfo.icon} className="w-4 h-4 flex-shrink-0" />
+                      <span className="text-[11px] text-slate-300 truncate">{d.weatherInfo.label}</span>
+                    </div>
+
+                    <div className="text-slate-300 text-[11px] font-outfit text-right min-w-[54px] sm:min-w-[62px]">
+                      <span className="text-rose-300">{d.tempMax}℃</span>
+                      <span className="text-slate-500 mx-0.5">/</span>
+                      <span className="text-sky-300">{d.tempMin}℃</span>
+                    </div>
+
+                    <div className="text-[11px] sm:text-xs text-cyan-300 font-bold font-outfit text-right min-w-[40px] sm:min-w-[46px]">
+                      {d.snowfallSum > 0 ? `+${d.snowfallSum}cm` : '-'}
+                    </div>
+
+                    {/* 最大風速 */}
+                    <div
+                      className={`flex items-center justify-end gap-0.5 text-[11px] font-outfit font-bold min-w-[46px] sm:min-w-[52px] ${
+                        isStrongDayWind
+                          ? 'text-rose-400'
+                          : isModDayWind
+                          ? 'text-amber-300'
+                          : 'text-slate-300'
+                      }`}
+                      title={`最大風速 ${maxW}m/s`}
+                    >
+                      <Wind className="w-3 h-3 flex-shrink-0 opacity-80" />
+                      <span>{maxW}m/s</span>
+                    </div>
+
+                    <div
+                      className="px-2 py-0.5 rounded-lg text-xs font-outfit font-black min-w-[36px] text-center"
+                      style={{
+                        backgroundColor: d.badge.bgLight,
+                        color: d.badge.color
+                      }}
+                    >
+                      {d.score}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
